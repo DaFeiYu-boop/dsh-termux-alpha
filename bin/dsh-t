@@ -20,6 +20,8 @@ export DSH_TERMUX_ROOT="${DSH_TERMUX_ROOT:-$ROOT_DIR}"
 . "$ROOT_DIR/lib/node.sh"
 # shellcheck source=../lib/net.sh
 . "$ROOT_DIR/lib/net.sh"
+# shellcheck source=../lib/token.sh
+. "$ROOT_DIR/lib/token.sh"
 
 VERSIONS_DIR="$DSH_TERMUX_ROOT/versions"
 NODE_BIN="$DSH_TERMUX_ROOT/node/bin/node"
@@ -117,6 +119,8 @@ cmd_update() {
   log "Target: dsh $want (current: ${prev:-none})"
   install_version "$want" || die "install failed"
   switch_to "$want"
+  ensure_web_token || true
+  apply_token_patch || true
   if [ "${DSH_SKIP_DOCTOR:-0}" = "1" ]; then
     prune_versions "$prev" "$want"
     ok "dsh $want installed (doctor deferred)"
