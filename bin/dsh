@@ -25,6 +25,7 @@ fi
 export DSH_TERMUX_BIN="$CURRENT/node_modules/@deepseek-ai/dsh/lib/bin.js"
 export DSH_TERMUX_DSH_ROOT="$CURRENT/node_modules"
 export DSH_TERMUX_SHIM="$ROOT/shim/android-fs.cjs"
+export DSH_TERMUX_DNS_SHIM="$ROOT/shim/android-dns.cjs"
 
 # Bionic preloads must never leak into a glibc process (Termux sets one on some
 # devices); glibc's own bin dir stays first so child tools match the runtime.
@@ -62,6 +63,16 @@ if [ -z "${DSH_TERMUX_BASH:-}" ]; then
   done
 fi
 
+# IPv4 preference recorded by the install/doctor probe. A preference only: Node
+# still falls back to IPv6 when IPv4 cannot connect, so a fixed carrier path is
+# picked up again the next time doctor probes.
+if [ -f "$ROOT/net.conf" ] && grep -q '^prefer_ipv4=1' "$ROOT/net.conf" 2>/dev/null; then
+  case "${NODE_OPTIONS:-}" in
+    *--dns-result-order*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:-} --dns-result-order=ipv4first" ;;
+  esac
+fi
+
 # dsh update → our updater (upstream has no update subcommand).
 if [ "${1:-}" = "update" ]; then
   shift
@@ -70,11 +81,11 @@ fi
 
 if [ "${1:-}" = "web" ]; then
   shift
-  exec "$NODE" --require "$DSH_TERMUX_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
+  exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
 fi
 if [ "${1:-}" = "--profile" ] && [ "${2:-}" = "web" ]; then
   shift 2
-  exec "$NODE" --require "$DSH_TERMUX_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
+  exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
 fi
 
-exec "$NODE" --require "$DSH_TERMUX_SHIM" "$DSH_TERMUX_BIN" "$@"
+exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" "$DSH_TERMUX_BIN" "$@"

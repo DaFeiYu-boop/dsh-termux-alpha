@@ -106,5 +106,9 @@ npm_cli() {
 # npm_run ... : invoke the runtime Node's npm (its shebang may be bionic).
 npm_run() {
   local cli; cli="$(npm_cli)" || die "cannot locate npm-cli.js for the runtime node"
-  "$DSH_TERMUX_ROOT/node/bin/node" "$cli" --registry "$DSH_NPM_REGISTRY" "$@"
+  # npm is a glibc Node program too: without the DNS shim its every request
+  # fails with EAI_AGAIN, because glibc has no /etc/resolv.conf on Android.
+  local dns=()
+  [ -f "$DSH_TERMUX_ROOT/shim/android-dns.cjs" ] && dns=(--require "$DSH_TERMUX_ROOT/shim/android-dns.cjs")
+  "$DSH_TERMUX_ROOT/node/bin/node" ${dns[@]+"${dns[@]}"} "$cli" --registry "$DSH_NPM_REGISTRY" "$@"
 }

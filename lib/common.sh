@@ -54,7 +54,9 @@ npm_resolve_version() {
   local tag="${1:-latest}" out
   local cli
   cli="$(npm_cli 2>/dev/null)" || return 1
-  out="$("$DSH_TERMUX_ROOT/node/bin/node" "$cli" \
+  local dns=()
+  [ -f "$DSH_TERMUX_ROOT/shim/android-dns.cjs" ] && dns=(--require "$DSH_TERMUX_ROOT/shim/android-dns.cjs")
+  out="$("$DSH_TERMUX_ROOT/node/bin/node" ${dns[@]+"${dns[@]}"} "$cli" \
     view "@deepseek-ai/dsh@${tag}" version \
     --registry "$DSH_NPM_REGISTRY" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
   [ -n "$out" ] && [ "$out" != "undefined" ] || return 1

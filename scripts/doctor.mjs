@@ -13,6 +13,7 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -181,8 +182,35 @@ if (!ONLY || ONLY === 'fs') {
   // shim + fs checks already ran above
 }
 if (!ONLY || ONLY === 'shell') await checkShell();
+if (!ONLY || ONLY === 'dns') await checkDns();
 if (!QUICK && (!ONLY || ONLY === 'web')) await checkWeb();
 if (!ONLY || ONLY === 'rg') checkRipgrep();
+
+// --- 5b. DNS (glibc has no /etc/resolv.conf on Android) ---------------------
+async function checkDns() {
+  try {
+    const started = Date.now();
+    const result = await dns.promises.lookup('registry.npmmirror.com');
+    record('DNS resolves in-process', Boolean(result && result.address),
+      `${result.address} in ${Date.now() - started} ms`, true);
+  } catch (err) {
+    record('DNS resolves in-process', false,
+      `${err.code || err.message} — glibc has no /etc/resolv.conf; is the DNS shim loaded?`);
+  }
+}
+
+// --- 6. network family -----------------------------------------------------
+function checkNetwork() {
+  const conf = path.join(ROOT, 'net.conf');
+  let text = '';
+  try { text = fs.readFileSync(conf, 'utf8'); } catch { /* absent */ }
+  const prefer = /^prefer_ipv4=1$/m.test(text);
+  const kbs = (text.match(/^ipv6_kbs=(\d+)$/m) || [])[1];
+  record('network family', true,
+    prefer ? `preferring IPv4 (IPv6 ${kbs ?? '?'} KB/s) — run: dsh-t net` : 'IPv6 usable, no override',
+    false);
+}
+if (!ONLY || ONLY === 'net') checkNetwork();
 
 const failed = results.filter((r) => !r.ok && r.critical);
 console.log();

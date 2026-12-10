@@ -8,6 +8,7 @@
 #   dsh-t versions            list installed versions
 #   dsh-t doctor [--full]     self-check the runtime
 #   dsh-t path                print runtime paths
+#   dsh-t net                 re-probe IPv4/IPv6 and record the choice
 set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -17,12 +18,14 @@ export DSH_TERMUX_ROOT="${DSH_TERMUX_ROOT:-$ROOT_DIR}"
 . "$ROOT_DIR/lib/common.sh"
 # shellcheck source=../lib/node.sh
 . "$ROOT_DIR/lib/node.sh"
+# shellcheck source=../lib/net.sh
+. "$ROOT_DIR/lib/net.sh"
 
 VERSIONS_DIR="$DSH_TERMUX_ROOT/versions"
 NODE_BIN="$DSH_TERMUX_ROOT/node/bin/node"
 
 usage() {
-  sed -n '3,12p' "$SELF" | sed 's/^# \{0,1\}//'
+  sed -n '3,13p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 cmd_status() {
@@ -160,7 +163,11 @@ cmd_doctor() {
   [ -x "$NODE_BIN" ] || die "runtime missing — run install.sh first"
   local cur; cur="$(current_version || true)"
   [ -n "$cur" ] && export DSH_TERMUX_DSH_ROOT="$(version_dir "$cur")/node_modules"
-  exec "$NODE_BIN" "$ROOT_DIR/scripts/doctor.mjs" "$@"
+  # Run the checks under the same preloads the launcher uses, so a shim that
+  # fails to load is reported here rather than discovered by a broken session.
+  local preload=(--require "$ROOT_DIR/shim/android-fs.cjs")
+  [ -f "$ROOT_DIR/shim/android-dns.cjs" ] && preload+=(--require "$ROOT_DIR/shim/android-dns.cjs")
+  exec "$NODE_BIN" "${preload[@]}" "$ROOT_DIR/scripts/doctor.mjs" "$@"
 }
 
 cmd_path() {
@@ -178,6 +185,7 @@ case "${1:-status}" in
   use) shift; switch_to "${1:?usage: dsh-t use <version>}" ;;
   versions|list) cmd_versions ;;
   doctor) shift; cmd_doctor "$@" ;;
+  net) detect_network; cat "$DSH_TERMUX_ROOT/$NET_CONF_NAME" 2>/dev/null ;;
   path) cmd_path ;;
   -h|--help|help) usage ;;
   *) die "unknown command: $1 (try: dsh-t help)" ;;

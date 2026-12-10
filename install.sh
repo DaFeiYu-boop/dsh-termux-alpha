@@ -20,6 +20,8 @@ export ROOT_DIR
 . "$ROOT_DIR/lib/common.sh"
 # shellcheck source=lib/node.sh
 . "$ROOT_DIR/lib/node.sh"
+# shellcheck source=lib/net.sh
+. "$ROOT_DIR/lib/net.sh"
 
 WANT="alpha"
 DEV=0
@@ -47,11 +49,50 @@ if [ "$DEV" = "0" ]; then
   is_termux || die "not a Termux environment (use --dev on a desktop Linux)"
   [ "$(arch)" = "arm64" ] || die "only arm64 Android is supported (found $(uname -m))"
 
-  log "Installing Termux prerequisites (glibc runtime, patchelf, download tools)"
-  pkg update -y >/dev/null 2>&1 || warn "pkg update failed; continuing with existing package index"
-  pkg install -y glibc-repo glibc glibc-runner patchelf curl tar xz-utils coreutils \
-    || die "pkg install failed — run 'pkg update' and retry"
-  ok "prerequisites installed"
+  termux_apt() {
+    apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+  }
+
+  # Everything below is skipped when the pieces are already in place, so a second
+  # run (or a tree restored from a backup) never touches the network again.
+  need_apt=0
+  for tool in patchelf curl tar xz; do
+    command -v "$tool" >/dev/null 2>&1 || need_apt=1
+  done
+  ls "$(termux_glibc_prefix)"/lib/ld-linux-*.so.* >/dev/null 2>&1 || need_apt=1
+
+  if [ "$need_apt" = "0" ]; then
+    ok "prerequisites already present"
+  else
+    log "Installing Termux prerequisites (glibc runtime, patchelf, download tools)"
+
+    # dpkg asks a conffile question when a package's shipped config differs from
+    # the one on disk (openssl.cnf after a bootstrap upgrade is the common case).
+    # With no terminal to answer it, dpkg aborts and the install fails on a device
+    # that looks fine. Noninteractive plus an explicit conflict policy removes the
+    # prompt; the configure pass repairs a previous interrupted run first.
+    export DEBIAN_FRONTEND=noninteractive
+    dpkg --force-confdef --configure -a >/dev/null 2>&1 || true
+
+    termux_apt update >/dev/null 2>&1 || warn "apt update failed; continuing with the existing index"
+    termux_apt install patchelf curl tar xz-utils coreutils >/dev/null \
+      || die "prerequisite install failed — run 'pkg update' and retry"
+
+    # glibc lives in its own repository (suite `glibc`, component `stable`). The
+    # index is only reachable from packages-cf.termux.dev — no Chinese mirror
+    # carries it — so a slow network shows up as a long wait, not an error.
+    if ! ls "$(termux_glibc_prefix)"/lib/ld-linux-*.so.* >/dev/null 2>&1; then
+      termux_apt install glibc-repo >/dev/null || die "cannot install glibc-repo"
+      GLIBC_LIST="$(termux_prefix)/etc/apt/sources.list.d/glibc.list"
+      if [ ! -s "$GLIBC_LIST" ]; then
+        mkdir -p "$(dirname "$GLIBC_LIST")"
+        printf 'deb https://packages-cf.termux.dev/apt/termux-glibc glibc stable\n' > "$GLIBC_LIST"
+      fi
+      termux_apt update >/dev/null 2>&1 || warn "index refresh after glibc-repo failed"
+      termux_apt install glibc >/dev/null || die "cannot install glibc — check network to termux-glibc"
+    fi
+    ok "prerequisites installed"
+  fi
 fi
 
 mkdir -p "$DSH_TERMUX_ROOT"/{versions,shim,scripts,bin,lib}
@@ -77,6 +118,12 @@ cp "$ROOT_DIR/VERSION" "$ROOT_DIR/NODE_VERSION" "$DSH_TERMUX_ROOT/"
 ok "runtime staged"
 
 # --- 4. install / switch the requested dsh --------------------------------
+# Decide IPv4/IPv6 once, before anything downloads: a stalled AAAA path turns a
+# 10-second install into a 10-minute one and looks like a network outage.
+log "Checking IPv6"
+detect_network
+apply_node_ipv4_preference
+
 log "Installing dsh ($WANT)"
 DSH_SKIP_DOCTOR=1 bash "$DSH_TERMUX_ROOT/bin/dsh-t" update "$WANT"
 

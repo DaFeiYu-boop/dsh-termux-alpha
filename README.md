@@ -29,6 +29,8 @@
 | SameSite=Strict → Lax + 跨站导航豁免 | token URL 本身能过，但它 303 到 `/`（没有 token）后，这一跳和后续刷新都带 `Sec-Fetch-Site: cross-site` → 403，浏览器就停在 403 | **relay 页面**：先开 `127.0.0.1:3081`，再由它 `location.replace` 到 token URL；3081→3080 同站，整条 303 链都是 same-site，dsh 原样接受 |
 | `/bin/bash` 硬编码 | Termux 没有 `/bin/bash` | 启动器设 `DSH_TERMUX_BASH`，shim 拦截 node-pty 的 spawn 参数 |
 | Landlock / TMPDIR | Android 无可用沙箱后端 | 默认 `DSH_PERMISSION_MODE=danger-full-access`（上游文档对无沙箱环境的建议） |
+| **所有域名解析失败** | glibc 只读 `/etc/resolv.conf`，Android 根本没有这个文件 | `shim/android-dns.cjs`：用 c-ares 按 `$PREFIX/etc/resolv.conf` 解析，A/AAAA 各一个通道 |
+| IPv6 路径被运营商黑洞 | 连得上但几 KB/s，apt 表现为 `Ign:` 重试 | 安装/doctor 探测一次，坏就优选 IPv4（`--dns-result-order=ipv4first`，仅偏好不是禁用） |
 
 **源码补丁数量：0。** 上游改什么都不会让锚点失效——因为我们根本没有锚点。
 
@@ -119,6 +121,20 @@ dsh-t doctor         # 自检（--quick 跳过 web 启动）
 只是把 C 的 `.so` 换成 Node 自带的 `--require`，于是**不需要在手机上编译任何东西**。
 
 ---
+
+## 真机上必须知道的两个坑
+
+**1. glibc 在 Android 上没有 DNS。** `/etc/resolv.conf` 不存在，而 glibc 只认这个绝对路径；`$PREFIX/etc/resolv.conf` 里的 nameserver 它不读。后果是**每一次域名解析在 2 ms 内失败 `EAI_AGAIN`**，而 `curl` / `apt` 照常工作（它们是 bionic，走 Android 的 netd）——所以网络"看起来是好的"。
+实测：
+
+```
+dns.lookup("localhost")                      → EAI_AGAIN 2ms
+new dns.Resolver().setServers(["223.5.5.5"]) → 毫秒级返回
+```
+
+`shim/android-dns.cjs` 把 `dns.lookup` 换成 c-ares，服务器从 Termux 的 resolv.conf 读。
+
+**2. 运营商可能把 IPv6 黑洞掉。** 同一个文件实测 IPv4 2.98 MB/s、IPv6 5.7 KB/s，apt 表现为反复 `Ign:` 重试。安装和 `dsh-t doctor` 会探测一次并记录在 `net.conf`；`dsh-t net` 可随时重测，IPv6 恢复后自动改回来。
 
 ## 性能
 
