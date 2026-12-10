@@ -1,0 +1,4 @@
+node_modules/
+last-install.log
+*.log
+.DS_Store

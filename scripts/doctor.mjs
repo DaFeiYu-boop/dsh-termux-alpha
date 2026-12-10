@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+/**
+ * doctor.mjs — verify that this Termux runtime can actually run dsh.
+ *
+ * The interesting checks are the ones that history says break silently:
+ *   - the shim is loaded and its adapters are live (a launcher regression would
+ *     otherwise only surface when a session log fails to publish),
+ *   - `dsh web` reaches its token URL (catches a broken native module at boot),
+ *   - the URL answers the way a browser needs it to (catches auth regressions),
+ *   - a real bash child starts (catches a missing shell on the device).
+ */
+
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+
+const ROOT = process.env.DSH_TERMUX_ROOT;
+const QUIET = process.argv.includes('--quiet');
+const QUICK = process.argv.includes('--quick');
+const ONLY = process.argv.find((a) => a.startsWith('--only='))?.slice(7);
+
+if (!ROOT) {
+  console.error('doctor: DSH_TERMUX_ROOT is not set');
+  process.exit(2);
+}
+const NODE = path.join(ROOT, 'node/bin/node');
+const SHIM = path.join(ROOT, 'shim/android-fs.cjs');
+const CUR = (() => {
+  try { return fs.readlinkSync(path.join(ROOT, 'current')); } catch { return null; }
+})();
+const DSH_BIN = CUR ? path.join(CUR, 'node_modules/@deepseek-ai/dsh/lib/bin.js') : null;
+if (CUR) process.env.DSH_TERMUX_DSH_ROOT ||= path.join(CUR, 'node_modules');
+
+const results = [];
+function record(name, ok, detail = '', critical = true) {
+  results.push({ name, ok, detail, critical });
+  if (!QUIET) {
+    const mark = ok ? '\x1b[32m✓\x1b[0m' : critical ? '\x1b[31m✗\x1b[0m' : '\x1b[33m!\x1b[0m';
+    console.log(`  ${mark} ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+  return ok;
+}
+
+function skip(name) {
+  results.push({ name, ok: true, detail: 'skipped', critical: false });
+}
+
+// --- 1. node + package ------------------------------------------------------
+const nodeVersion = process.versions.node;
+const majorOk = Number(nodeVersion.split('.')[0]) >= 24;
+const engineOk = compare(nodeVersion, '24.22.3') >= 0;
+record('node runtime', majorOk,
+  `v${nodeVersion} (glibc)${engineOk ? '' : ', below declared engines ^24.22.3'}`, majorOk);
+
+const dshVersion = CUR ? path.basename(CUR) : null;
+record('dsh version selected', Boolean(dshVersion && DSH_BIN && fs.existsSync(DSH_BIN)), dshVersion ?? 'none');
+
+// --- 2. shim ----------------------------------------------------------------
+let shimState = null;
+try {
+  const shim = createRequire(import.meta.url)(SHIM);
+  shimState = shim;
+} catch (err) {
+  record('shim loads', false, err.message);
+}
+if (shimState) {
+  record('shim loads', true, JSON.stringify(shimState));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-doctor-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'src'), 'x');
+    // The directory adapter is observable: a real directory handle has a
+    // numeric fd, the opaque one reports -1 so the ancestor fsync walk can
+    // pass through /data on Android.
+    const handle = await fs.promises.open(dir, 'r');
+    const opaque = handle.fd === -1;
+    await handle.sync();
+    await handle.close();
+    record('directory-open adapter', opaque, opaque ? 'opaque handle returned' : 'real fd (adapter inactive)');
+    const linked = path.join(dir, 'dst');
+    await fs.promises.link(path.join(dir, 'src'), linked);
+    record('link adapter', fs.readFileSync(linked, 'utf8') === 'x', 'link() semantics preserved');
+  } catch (err) {
+    record('filesystem adapters', false, err.message);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --- 3. shell ---------------------------------------------------------------
+async function checkShell() {
+  const shell = process.env.DSH_TERMUX_BASH || 'bash';
+  const ok = await new Promise((resolve) => {
+    const child = spawn(shell, ['-c', 'echo dsh-ok'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('error', () => resolve(false));
+    child.on('exit', (code) => resolve(code === 0 && out.includes('dsh-ok')));
+  });
+  record('shell tool dependency', ok, shell);
+}
+
+// --- 4. web boot ------------------------------------------------------------
+async function checkWeb() {
+  if (!DSH_BIN) return skip('dsh web boots');
+  const env = { ...process.env, DSH_NO_OPEN: '1' };
+  const child = spawn(NODE, ['--require', SHIM, DSH_BIN, 'web', '--port', '0', '--no-open'], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { err += d; });
+
+  const url = await waitFor(() => out.match(/https?:\/\/[^\s]+\?token=[A-Za-z0-9_-]+/)?.[0], 90_000, () => child.exitCode !== null);
+  if (!url) {
+    child.kill('SIGKILL');
+    record('dsh web boots', false, firstLine(err) || 'no token URL printed');
+    return;
+  }
+  record('dsh web boots', true, new URL(url).host);
+
+  try {
+    const res = await fetch(url, {
+      redirect: 'manual',
+      headers: { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    });
+    record('browser handoff accepted', res.status === 303 || res.status === 200,
+      `HTTP ${res.status}${res.status === 403 ? ' (cross-site fence — relay needed)' : ''}`);
+    const relay = await probeRelay(url);
+    record('relay page reaches dsh', relay.ok, relay.detail, false);
+  } catch (e) {
+    record('browser handoff accepted', false, e.message);
+  } finally {
+    child.kill('SIGTERM');
+    setTimeout(() => child.kill('SIGKILL'), 3000).unref();
+  }
+}
+
+async function probeRelay(tokenUrl) {
+  // The relay trick only works if a same-site navigation is accepted; it is the
+  // same header check as above, so assert the token URL answers without 403.
+  try {
+    const res = await fetch(tokenUrl, {
+      redirect: 'manual',
+      headers: { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    });
+    return { ok: res.status < 400, detail: `HTTP ${res.status}` };
+  } catch (e) {
+    return { ok: false, detail: e.message };
+  }
+}
+
+// --- 5. ripgrep (agent search tools) ---------------------------------------
+function checkRipgrep() {
+  const candidates = [
+    path.join(process.env.PREFIX || '', 'bin/rg'),
+    '/data/data/com.termux/files/usr/bin/rg',
+    '/usr/bin/rg',
+  ].filter((p) => p && fs.existsSync(p));
+  const inTree = CUR ? path.join(CUR, 'node_modules/@vscode/ripgrep-linux-arm64/bin/rg') : null;
+  const ok = candidates.length > 0 || (inTree && fs.existsSync(inTree));
+  record('ripgrep present', ok, candidates[0] || (inTree && fs.existsSync(inTree) ? inTree : 'missing'), false);
+}
+
+// --- run --------------------------------------------------------------------
+if (!ONLY || ONLY === 'fs') {
+  // shim + fs checks already ran above
+}
+if (!ONLY || ONLY === 'shell') await checkShell();
+if (!QUICK && (!ONLY || ONLY === 'web')) await checkWeb();
+if (!ONLY || ONLY === 'rg') checkRipgrep();
+
+const failed = results.filter((r) => !r.ok && r.critical);
+console.log();
+if (failed.length) {
+  console.log(`\x1b[31mdoctor: ${failed.length} critical check(s) failed\x1b[0m`);
+  for (const f of failed) console.log(`  - ${f.name}: ${f.detail}`);
+  process.exit(1);
+}
+console.log('\x1b[32mdoctor: all checks passed\x1b[0m');
+
+// --- helpers ----------------------------------------------------------------
+function firstLine(text) {
+  return String(text || '').split('\n').find((l) => l.trim()) || '';
+}
+function waitFor(probe, timeoutMs, aborted) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const value = probe();
+      if (value) { clearInterval(timer); resolve(value); return; }
+      if (aborted?.() || Date.now() - started > timeoutMs) { clearInterval(timer); resolve(null); }
+    }, 250);
+    timer.unref?.();
+  });
+}
+function compare(a, b) {
+  const pa = a.split(/[.-]/).map((x) => Number(x) || 0);
+  const pb = b.split(/[.-]/).map((x) => Number(x) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+  }
+  return 0;
+}

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# dsh launcher for dsh-termux-alpha.
+#
+# Runs the official glibc Node directly (its ELF interpreter was pointed at
+# Termux's glibc loader at install time), with the android-fs shim preloaded, so
+# no dsh source file is ever modified and `dsh-t update` can swap the whole
+# package set without re-applying patches.
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+export DSH_TERMUX_ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+ROOT="$DSH_TERMUX_ROOT"
+NODE="$ROOT/node/bin/node"
+
+if [ ! -x "$NODE" ]; then
+  echo "dsh: runtime missing at $ROOT — run install.sh again" >&2
+  exit 127
+fi
+
+CURRENT="$(readlink "$ROOT/current" 2>/dev/null || true)"
+if [ -z "$CURRENT" ] || [ ! -f "$CURRENT/node_modules/@deepseek-ai/dsh/lib/bin.js" ]; then
+  echo "dsh: no current version selected — run: dsh-t doctor" >&2
+  exit 127
+fi
+export DSH_TERMUX_BIN="$CURRENT/node_modules/@deepseek-ai/dsh/lib/bin.js"
+export DSH_TERMUX_DSH_ROOT="$CURRENT/node_modules"
+export DSH_TERMUX_SHIM="$ROOT/shim/android-fs.cjs"
+
+# Bionic preloads must never leak into a glibc process (Termux sets one on some
+# devices); glibc's own bin dir stays first so child tools match the runtime.
+unset LD_PRELOAD
+if [ -d "$ROOT/glibc/bin" ]; then
+  export PATH="$ROOT/glibc/bin:$PATH"
+elif [ -d /data/data/com.termux/files/usr/glibc/bin ]; then
+  export PATH="/data/data/com.termux/files/usr/glibc/bin:$PATH"
+fi
+
+: "${DSH_HOME:=$HOME/.dsh}"
+export DSH_HOME
+# Android has no usable sandbox backend (no bwrap, no Landlock). dsh's own
+# documentation says unconfined execution is the supported answer there; the
+# approval policy follows the same knob, so commands are not silently denied.
+: "${DSH_PERMISSION_MODE:=danger-full-access}"
+export DSH_PERMISSION_MODE
+
+if [ -z "${TMPDIR:-}" ] || [ ! -w "${TMPDIR:-/nonexistent}" ]; then
+  export TMPDIR="${PREFIX:-/data/data/com.termux/files/usr}/tmp"
+fi
+
+# Interactive terminal panel: upstream hardcodes /bin/bash, absent on Android.
+if [ -z "${DSH_TERMUX_BASH:-}" ]; then
+  for candidate in "${PREFIX:-/data/data/com.termux/files/usr}/bin/bash" /system/bin/sh /bin/bash; do
+    [ -x "$candidate" ] && { export DSH_TERMUX_BASH="$candidate"; break; }
+  done
+fi
+
+# dsh update → our updater (upstream has no update subcommand).
+if [ "${1:-}" = "update" ]; then
+  shift
+  exec bash "$ROOT/bin/dsh-t" update "$@"
+fi
+
+if [ "${1:-}" = "web" ]; then
+  shift
+  exec "$NODE" --require "$DSH_TERMUX_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
+fi
+if [ "${1:-}" = "--profile" ] && [ "${2:-}" = "web" ]; then
+  shift 2
+  exec "$NODE" --require "$DSH_TERMUX_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
+fi
+
+exec "$NODE" --require "$DSH_TERMUX_SHIM" "$DSH_TERMUX_BIN" "$@"

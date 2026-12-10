@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# dsh-t — control plane for dsh-termux-alpha.
+#
+#   dsh-t status              what is installed right now
+#   dsh-t update [tag|ver]    install a new dsh (default tag: alpha) and verify it
+#   dsh-t rollback            go back to the previous version
+#   dsh-t use <version>       switch to an installed version
+#   dsh-t versions            list installed versions
+#   dsh-t doctor [--full]     self-check the runtime
+#   dsh-t path                print runtime paths
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+export DSH_TERMUX_ROOT="${DSH_TERMUX_ROOT:-$ROOT_DIR}"
+# shellcheck source=../lib/common.sh
+. "$ROOT_DIR/lib/common.sh"
+# shellcheck source=../lib/node.sh
+. "$ROOT_DIR/lib/node.sh"
+
+VERSIONS_DIR="$DSH_TERMUX_ROOT/versions"
+NODE_BIN="$DSH_TERMUX_ROOT/node/bin/node"
+
+usage() {
+  sed -n '3,12p' "$SELF" | sed 's/^# \{0,1\}//'
+}
+
+cmd_status() {
+  local cur
+  cur="$(current_version || true)"
+  printf '%s %s\n' "$APP_NAME" "$APP_VERSION"
+  print_status
+  if [ -n "$cur" ]; then
+    local latest
+    latest="$(npm_resolve_version alpha || true)"
+    [ -n "$latest" ] && printf '  alpha   : %s%s\n' "$latest" \
+      "$([ "$latest" = "$cur" ] || printf ' (newer available — dsh-t update')"
+  fi
+}
+
+install_version() {
+  local ver="$1" dir tmp
+  dir="$(version_dir "$ver")"
+  if [ -f "$dir/node_modules/@deepseek-ai/dsh/package.json" ]; then
+    ok "dsh $ver already installed"
+    return 0
+  fi
+  mkdir -p "$VERSIONS_DIR"
+  tmp="$VERSIONS_DIR/.tmp-$ver"
+  rm -rf "$tmp"
+  mkdir -p "$tmp"
+  log "Installing @deepseek-ai/dsh@$ver (prebuilt natives, no compilation)"
+  if ! npm_run install --prefix "$tmp" --ignore-scripts --no-audit --no-fund \
+      "@deepseek-ai/dsh@$ver" >>"$DSH_TERMUX_ROOT/last-install.log" 2>&1; then
+    rm -rf "$tmp"
+    warn "npm install failed; log: $DSH_TERMUX_ROOT/last-install.log"
+    tail -20 "$DSH_TERMUX_ROOT/last-install.log" >&2 || true
+    return 1
+  fi
+  local got
+  got="$("$NODE_BIN" "$tmp/node_modules/@deepseek-ai/dsh/lib/bin.js" --version 2>/dev/null | tr -d '\r' || true)"
+  if [ "$got" != "$ver" ]; then
+    rm -rf "$tmp"
+    warn "installed tree reports '$got', expected '$ver'"
+    return 1
+  fi
+  rm -rf "$dir"
+  mv "$tmp" "$dir"
+  ok "dsh $got installed"
+}
+
+switch_to() {
+  local ver="$1" dir
+  dir="$(version_dir "$ver")"
+  [ -f "$dir/node_modules/@deepseek-ai/dsh/package.json" ] || die "version $ver is not installed"
+  ln -sfn "$dir" "$DSH_TERMUX_ROOT/current.new"
+  mv -Tf "$DSH_TERMUX_ROOT/current.new" "$DSH_TERMUX_ROOT/current"
+  ok "current -> $ver"
+}
+
+prune_versions() {
+  local cur keep=("$@") d name
+  cur="$(current_version || true)"
+  for d in "$VERSIONS_DIR"/*; do
+    [ -d "$d" ] || continue
+    name="$(basename "$d")"
+    case "$name" in .tmp-*) rm -rf "$d"; continue;; esac
+    [ "$name" = "$cur" ] && continue
+    local listed=0
+    for k in "${keep[@]}"; do [ "$k" = "$name" ] && listed=1; done
+    [ "$listed" = "1" ] && continue
+    rm -rf "$d"
+  done
+}
+
+cmd_update() {
+  local spec="alpha" want prev
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --tag) spec="${2:?--tag needs a value}"; shift 2 ;;
+      --tag=*) spec="${1#*=}"; shift ;;
+      -y|--yes) shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown option: $1" ;;
+      *) spec="$1"; shift ;;
+    esac
+  done
+  [ -x "$NODE_BIN" ] || die "runtime missing — run install.sh first"
+  case "$spec" in
+    alpha|latest|next) want="$(npm_resolve_version "$spec")" || die "cannot resolve npm tag '$spec'" ;;
+    *) want="$spec" ;;
+  esac
+  prev="$(current_version || true)"
+  log "Target: dsh $want (current: ${prev:-none})"
+  install_version "$want" || die "install failed"
+  switch_to "$want"
+  if ! "$NODE_BIN" "$ROOT_DIR/scripts/doctor.mjs" --quick --quiet; then
+    warn "post-update check failed"
+    if [ -n "$prev" ]; then
+      warn "rolling back to $prev"
+      switch_to "$prev"
+    fi
+    return 1
+  fi
+  prune_versions "$prev" "$want"
+  ok "dsh $want is live — run: dsh web"
+}
+
+cmd_rollback() {
+  local cur prev
+  cur="$(current_version || true)"
+  prev="$("$NODE_BIN" -e '
+    const fs=require("fs"),p=process.env.DSH_TERMUX_ROOT+"/versions";
+    const cur=fs.readlinkSync(process.env.DSH_TERMUX_ROOT+"/current").split("/").pop();
+    const all=fs.readdirSync(p).filter(d=>!d.startsWith(".")&&d!==cur)
+      .map(d=>[d,fs.statSync(p+"/"+d).mtimeMs]).sort((a,b)=>b[1]-a[1]);
+    if(all[0]) console.log(all[0][0]);
+  ' 2>/dev/null || true)"
+  [ -n "$prev" ] || die "no previous version to roll back to"
+  log "Rolling back $cur -> $prev"
+  switch_to "$prev"
+}
+
+cmd_versions() {
+  local cur; cur="$(current_version || true)"
+  for d in "$VERSIONS_DIR"/*; do
+    [ -d "$d" ] || continue
+    local n; n="$(basename "$d")"
+    case "$n" in .tmp-*) continue;; esac
+    printf '%s %s\n' "$([ "$n" = "$cur" ] && echo '*' || echo ' ')" "$n"
+  done
+}
+
+cmd_doctor() {
+  [ -x "$NODE_BIN" ] || die "runtime missing — run install.sh first"
+  local cur; cur="$(current_version || true)"
+  [ -n "$cur" ] && export DSH_TERMUX_DSH_ROOT="$(version_dir "$cur")/node_modules"
+  exec "$NODE_BIN" "$ROOT_DIR/scripts/doctor.mjs" "$@"
+}
+
+cmd_path() {
+  printf 'root    : %s\n' "$DSH_TERMUX_ROOT"
+  printf 'current : %s\n' "$(readlink "$DSH_TERMUX_ROOT/current" 2>/dev/null || echo none)"
+  printf 'node    : %s\n' "$NODE_BIN"
+  printf 'shim    : %s\n' "$DSH_TERMUX_ROOT/shim/android-fs.cjs"
+  printf 'dsh home: %s\n' "$DSH_HOME"
+}
+
+case "${1:-status}" in
+  status) cmd_status ;;
+  update) shift; cmd_update "$@" ;;
+  rollback) cmd_rollback ;;
+  use) shift; switch_to "${1:?usage: dsh-t use <version>}" ;;
+  versions|list) cmd_versions ;;
+  doctor) shift; cmd_doctor "$@" ;;
+  path) cmd_path ;;
+  -h|--help|help) usage ;;
+  *) die "unknown command: $1 (try: dsh-t help)" ;;
+esac

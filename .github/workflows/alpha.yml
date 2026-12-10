@@ -1,0 +1,72 @@
+name: alpha-check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Every Monday 03:17 UTC — catch upstream alpha drift before users do.
+    - cron: '17 3 * * 1'
+
+concurrency:
+  group: alpha-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Show the alpha we are about to test
+        run: |
+          npm view @deepseek-ai/dsh@alpha version
+          node --version
+
+      - name: Shim unit tests
+        run: node tests/shim.test.mjs
+
+      - name: Install the newest alpha (glibc path, same as Termux)
+        run: bash install.sh --dev --version alpha
+
+      - name: Launcher reports the installed version
+        run: |
+          "$HOME/.local/bin/dsh" --version
+          "$HOME/.local/bin/dsh-t" versions
+
+      - name: Doctor (boots dsh web and verifies the browser handoff)
+        run: "$HOME/.local/bin/dsh-t" doctor
+
+      - name: Attachment publish path under simulated Android denial
+        run: |
+          ROOT="$HOME/.local/share/dsh-termux-alpha"
+          DSH_TERMUX_DSH_ROOT="$(readlink -f "$ROOT/current")/node_modules" \
+          DSH_TERMUX_SHIM_DENY_PREFIXES="$RUNNER_TEMP" \
+            node --require "$ROOT/shim/android-fs.cjs" tests/attachment.test.mjs
+
+      - name: Cross-site fence still needs the relay (documents the invariant)
+        run: |
+          ROOT="$HOME/.local/share/dsh-termux-alpha"
+          NODE="$ROOT/node/bin/node"
+          BIN="$(readlink -f "$ROOT/current")/node_modules/@deepseek-ai/dsh/lib/bin.js"
+          SHIM="$ROOT/shim/android-fs.cjs"
+          DSH_HOME="$RUNNER_TEMP/dsh-home" DSH_NO_OPEN=1 "$NODE" --require "$SHIM" "$BIN" web --port 0 --no-open > "$RUNNER_TEMP/web.log" 2>&1 &
+          for i in $(seq 1 90); do grep -q 'token=' "$RUNNER_TEMP/web.log" && break; sleep 1; done
+          URL="$(grep -o 'http://127.0.0.1:[0-9]*/?token=[A-Za-z0-9_-]*' "$RUNNER_TEMP/web.log" | head -1)"
+          [ -n "$URL" ] || { cat "$RUNNER_TEMP/web.log"; exit 1; }
+          node -e '
+            const url = process.argv[1];
+            (async () => {
+              const cross = await fetch(url, { redirect: "manual", headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
+              const same = await fetch(url, { redirect: "manual", headers: { "sec-fetch-site": "same-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
+              console.log(`cross-site=${cross.status} same-site=${same.status}`);
+              if (cross.status !== 403) throw new Error(`expected 403 for cross-site, got ${cross.status} (upstream auth changed — relay may be unnecessary, or worse, broken)`);
+              if (![200, 303].includes(same.status)) throw new Error(`expected same-site 200/303, got ${same.status}`);
+            })().catch((e) => { console.error(e.message); process.exit(1); });
+          ' "$URL"
+          pkill -f "bin.js web --port 0" || true
