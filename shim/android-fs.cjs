@@ -12,17 +12,21 @@
  *      upstream reshapes the bundle. We interpose the fs API itself, so every
  *      call site — present and future — gets the same copy+rename fallback.
  *
- *   2. fsync of ancestor directories walks up to `/`, where `/data` is not
- *      openable by the app uid, so attachment saves throw. We answer read-only
- *      opens of directories (and of paths we may not even stat) with an opaque
- *      handle whose sync() is a no-op. Durability is best-effort on Android;
- *      correctness of the published bytes is still verified by dsh's digests.
+ *   2. fsync of ancestor directories walks up to `/`, where the open may be
+ *      refused (EACCES on `/data`) or the fsync itself fails (EINVAL on the
+ *      read-only `/` mount of a fresh boot), so attachment saves throw. We
+ *      answer refused read-only opens with an opaque handle, and downgrade a
+ *      refused sync() on any read-only handle to a no-op. Durability is
+ *      best-effort on Android; correctness of the published bytes is still
+ *      verified by dsh's digests.
  *
  * Both adapters are no-ops when the real operation succeeds, so this file is
  * also safe on regular Linux (used by CI and by `install.sh --dev`).
  *
  * Test hooks (used by tests/shim.test.mjs):
  *   DSH_TERMUX_FORCE_LINK_FALLBACK=1  treat every link() as denied
+ *   DSH_TERMUX_SHIM_FORCE_SYNC_EINVAL=1  treat every read-only sync() as refused
+ *                                     with EINVAL, like the read-only `/` mount
  *   DSH_TERMUX_SHIM_DEBUG=1           log what was patched to stderr
  */
 
@@ -34,6 +38,7 @@ const { createRequire, syncBuiltinESMExports } = require('node:module');
 
 const DEBUG = process.env.DSH_TERMUX_SHIM_DEBUG === '1';
 const FORCE_LINK_FALLBACK = process.env.DSH_TERMUX_FORCE_LINK_FALLBACK === '1';
+const FORCE_SYNC_EINVAL = process.env.DSH_TERMUX_SHIM_FORCE_SYNC_EINVAL === '1';
 const MARKER = Symbol.for('dsh.termux.android-fs');
 
 if (globalThis[MARKER]) {
@@ -47,6 +52,9 @@ const LINK_DENIED = new Set([
   'EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EROFS',
 ]);
 const UNREADABLE = new Set(['EACCES', 'EPERM']);
+
+/** errno set meaning "this filesystem refuses to make the entry durable". */
+const SYNC_UNSUPPORTED = new Set(['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EACCES', 'EROFS']);
 
 /**
  * Test-only simulation of SELinux denial: any path under one of these prefixes
@@ -192,6 +200,55 @@ function opaqueHandle(target) {
 
 const origOpen = fsp.open.bind(fsp);
 
+const TOLERANT_SYNC = Symbol.for('dsh.termux.tolerant-sync');
+
+/**
+ * Downgrade a refused fsync of a read-only handle to a no-op. dsh proves
+ * durability by syncing every ancestor directory up to `/`; on Android that
+ * final sync fails (EINVAL on the read-only root mount) even though the bytes
+ * were published and are digest-verified, so the refusal must not fail the
+ * save. Write handles keep their strict fsync.
+ */
+function tolerateSync(handle, target) {
+  if (handle === null || typeof handle !== 'object' || handle[TOLERANT_SYNC] === true) return handle;
+  for (const name of ['sync', 'datasync']) {
+    const original = handle[name];
+    if (typeof original !== 'function') continue;
+    handle[name] = async function tolerantSync(...args) {
+      try {
+        if (FORCE_SYNC_EINVAL) throw errnoError('EINVAL', name, target, 'invalid argument');
+        return await original.apply(handle, args);
+      } catch (err) {
+        if (!SYNC_UNSUPPORTED.has(err && err.code)) throw err;
+        debug(`${name}(${target}) ${err.code}; treating as durable`);
+        return undefined;
+      }
+    };
+  }
+  try {
+    Object.defineProperty(handle, TOLERANT_SYNC, { value: true });
+  } catch (err) {
+    debug(`tolerateSync(${target}) not markable: ${(err && err.message) || err}`);
+  }
+  return handle;
+}
+
+/** Test hook: make a handle's sync refuse with EINVAL, as the `/` mount does. */
+function refuseSync(handle, target) {
+  const MARK = Symbol.for('dsh.termux.refused-sync');
+  if (handle === null || typeof handle !== 'object' || handle[MARK] === true) return handle;
+  for (const name of ['sync', 'datasync']) {
+    if (typeof handle[name] !== 'function') continue;
+    handle[name] = async () => { throw errnoError('EINVAL', name, target, 'invalid argument'); };
+  }
+  try {
+    Object.defineProperty(handle, MARK, { value: true });
+  } catch (err) {
+    debug(`refuseSync(${target}) not markable: ${(err && err.message) || err}`);
+  }
+  return handle;
+}
+
 async function openAdapter(target, flags, mode) {
   // A deny-listed path is the SELinux stand-in used by the integration tests;
   // in production the list is empty and this is a length check.
@@ -203,7 +260,13 @@ async function openAdapter(target, flags, mode) {
   // real open is refused — a directory we may not fsync, or an ancestor such as
   // `/data` the app uid cannot reach at all (EACCES/EPERM).
   try {
-    return await origOpen(target, flags, mode);
+    const handle = await origOpen(target, flags, mode);
+    // The root mount answers a read-only open but refuses its fsync, so the
+    // tolerance has to live on the handle, not on the open error.
+    if (isReadOnlyFlags(flags)) return tolerateSync(handle, target);
+    // Test hook: prove a write handle keeps the strict fsync (tolerance must
+    // never mask a real durability failure on data files).
+    return FORCE_SYNC_EINVAL ? refuseSync(handle, target) : handle;
   } catch (err) {
     const code = err && err.code;
     if (!isReadOnlyFlags(flags) || typeof target !== 'string') throw err;
