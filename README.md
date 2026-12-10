@@ -26,7 +26,7 @@
 | node-pty / koffi / sharp / ripgrep / require-builtin 编译或替换 | Termux 的 Node 是 Bionic，这些包只发 linux-*-gnu 预编译 | 用**官方 glibc Node**，`process.platform` 就是 `linux`，全部命中官方预编译 |
 | 7 处 `link()` EACCES 补丁（会话日志、sqlite、fs 写入、附件、LiveShare） | Android SELinux 禁止应用私有目录建硬链接 | 预加载 shim 把 `fs.link*` 换成 copy+rename，**所有调用点一次覆盖，含未来新增的** |
 | 附件祖先目录 fsync 补丁（走 `/data` 报 EACCES） | 持久化逻辑逐级 fsync 到 `/` | shim 对只读目录 open 返回不透明句柄，sync 视为已持久化 |
-| SameSite=Strict → Lax + 跨站导航豁免 | 从 Termux 拉起浏览器时 Chromium 标 `Sec-Fetch-Site: cross-site`，dsh 0.2.3+ 直接 403 | **relay 页面**：先开 `127.0.0.1:3081`，再由它 `location.replace` 到 token URL，浏览器算 same-site，dsh 原样接受 |
+| SameSite=Strict → Lax + 跨站导航豁免 | token URL 本身能过，但它 303 到 `/`（没有 token）后，这一跳和后续刷新都带 `Sec-Fetch-Site: cross-site` → 403，浏览器就停在 403 | **relay 页面**：先开 `127.0.0.1:3081`，再由它 `location.replace` 到 token URL；3081→3080 同站，整条 303 链都是 same-site，dsh 原样接受 |
 | `/bin/bash` 硬编码 | Termux 没有 `/bin/bash` | 启动器设 `DSH_TERMUX_BASH`，shim 拦截 node-pty 的 spawn 参数 |
 | Landlock / TMPDIR | Android 无可用沙箱后端 | 默认 `DSH_PERMISSION_MODE=danger-full-access`（上游文档对无沙箱环境的建议） |
 
@@ -38,7 +38,7 @@
 
 | 环节 | 状态 |
 |---|---|
-| 0.2.3-alpha.4 安装、启动 `dsh web`、token 导航 303、SPA 加载 | ✅ 已在 aarch64 glibc Linux（本机 + CI 同款步骤）跑通 |
+| 0.2.3-alpha.4 安装、启动 `dsh web`、token 303 → 同站 `/` 200 → SPA 加载 | ✅ 已在 aarch64 glibc Linux（本机 + CI 同款步骤）跑通 |
 | 附件发布（link 拒绝 + 祖先目录 fsync 拒绝，模拟 SELinux） | ✅ 真实走 `dsh-attachment-local` 的 `saveImageFile` |
 | `link()` 回退、EEXIST、回调/同步/ESM 三种调用形态 | ✅ 6 个单测 |
 | HMR（依赖 node-addon-require-builtin） | ✅ 默认 web profile 带 hmr 启动成功（glibc 预编译存在，**不需要** `--expose-internals`） |
@@ -96,7 +96,7 @@ dsh-t doctor         # 自检（--quick 跳过 web 启动）
 - node-pty 的 `/bin/bash` 修补生效
 - 有可用的 bash 子进程
 - 真的启动一次 `dsh web`，拿到 token URL
-- token URL 对"浏览器式导航"返回 303/200（relay 的前提）
+- token 导航返回 303，且 303 之后的 `/` 在 same-site 下返回 200、在 cross-site 下被 403（这正是 relay 存在的理由）
 - ripgrep 存在（agent 的搜索工具依赖它）
 
 `tests/shim.test.mjs`（6 例）和 `tests/attachment.test.mjs`（真实走 dsh 的附件发布路径，

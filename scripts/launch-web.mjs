@@ -3,13 +3,14 @@
  * launch-web.mjs — start `dsh web` on Android and hand the UI to a browser.
  *
  * Android's `am start -a VIEW` (what termux-open-url does) makes Chromium tag
- * the navigation `Sec-Fetch-Site: cross-site`. dsh 0.2.3+ rejects cross-site
- * document requests, so opening the token URL directly gives a bare 403 and the
- * only workaround in other ports is patching SameSite=Strict → Lax (fragile,
+ * the navigation `Sec-Fetch-Site: cross-site`. The token URL itself is exempt,
+ * but it answers 303 to `/` without the token — and that second hop (like every
+ * later refresh) is fenced: dsh returns 403 for cross-site document requests.
+ * The workaround in other ports is patching SameSite=Strict → Lax (fragile,
  * version-specific). Instead we bounce through a tiny page served from another
  * loopback port: 127.0.0.1:3080 and 127.0.0.1:3081 are same-SITE (different
- * origin), so the browser's final navigation is reported as same-site and dsh
- * accepts it unchanged. Zero patches, works on every dsh release.
+ * origin), so the whole 303 chain is same-site and dsh accepts it unchanged.
+ * Zero patches, works on every dsh release.
  *
  * This file is also the CI smoke-test entry: it exits non-zero when the server
  * never prints a token URL or the URL does not answer with the auth redirect.

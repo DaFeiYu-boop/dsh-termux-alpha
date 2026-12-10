@@ -62,12 +62,20 @@ jobs:
           [ -n "$URL" ] || { cat "$RUNNER_TEMP/web.log"; exit 1; }
           node -e '
             const url = process.argv[1];
+            const base = new URL(url);
             (async () => {
-              const cross = await fetch(url, { redirect: "manual", headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
-              const same = await fetch(url, { redirect: "manual", headers: { "sec-fetch-site": "same-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
-              console.log(`cross-site=${cross.status} same-site=${same.status}`);
-              if (cross.status !== 403) throw new Error(`expected 403 for cross-site, got ${cross.status} (upstream auth changed — relay may be unnecessary, or worse, broken)`);
-              if (![200, 303].includes(same.status)) throw new Error(`expected same-site 200/303, got ${same.status}`);
+              // The token URL itself bypasses the fetch-metadata fence, but the
+              // 303 it returns points at "/" without the token: that hop (and
+              // every later refresh) is judged by Sec-Fetch-Site.
+              const token = await fetch(url, { redirect: "manual", headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
+              const cookie = (token.headers.get("set-cookie") || "").split(";")[0];
+              const target = base.origin + "/";
+              const viaCrossSite = await fetch(target, { redirect: "manual", headers: { cookie, "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
+              const viaSameSite = await fetch(target, { redirect: "manual", headers: { cookie, "sec-fetch-site": "same-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
+              console.log(`token=${token.status} follow(cross-site)=${viaCrossSite.status} follow(same-site)=${viaSameSite.status}`);
+              if (![200, 303].includes(token.status)) throw new Error(`token URL returned ${token.status}`);
+              if (viaCrossSite.status !== 403) throw new Error(`cross-site follow expected 403, got ${viaCrossSite.status} (upstream fence changed — the relay assumption needs review)`);
+              if (viaSameSite.status !== 200) throw new Error(`same-site follow expected 200, got ${viaSameSite.status} (relay would not work)`);
             })().catch((e) => { console.error(e.message); process.exit(1); });
           ' "$URL"
           pkill -f "bin.js web --port 0" || true

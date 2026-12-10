@@ -124,33 +124,32 @@ async function checkWeb() {
   record('dsh web boots', true, new URL(url).host);
 
   try {
-    const res = await fetch(url, {
+    const first = await fetch(url, {
       redirect: 'manual',
       headers: { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
     });
-    record('browser handoff accepted', res.status === 303 || res.status === 200,
-      `HTTP ${res.status}${res.status === 403 ? ' (cross-site fence — relay needed)' : ''}`);
-    const relay = await probeRelay(url);
-    record('relay page reaches dsh', relay.ok, relay.detail, false);
-  } catch (e) {
-    record('browser handoff accepted', false, e.message);
+    const cookie = (first.headers.get('set-cookie') || '').split(';')[0];
+    record('browser handoff accepted', first.status === 303 || first.status === 200, `HTTP ${first.status}`);
+
+    // The 303 points at "/" without the token. That hop — and every refresh —
+    // is judged by Sec-Fetch-Site, which is why the relay page exists: it turns
+    // the browser's cross-site navigation into a same-site one.
+    const target = new URL(url);
+    target.search = '';
+    const follow = await fetch(target, {
+      redirect: 'manual',
+      headers: { cookie, 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    });
+    record('app loads after the 303 (same-site)', follow.status === 200, `HTTP ${follow.status}`);
+
+    const crossSite = await fetch(target, {
+      redirect: 'manual',
+      headers: { cookie, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    });
+    record('cross-site follow is fenced (relay still needed)', crossSite.status === 403, `HTTP ${crossSite.status}`, false);
   } finally {
     child.kill('SIGTERM');
     setTimeout(() => child.kill('SIGKILL'), 3000).unref();
-  }
-}
-
-async function probeRelay(tokenUrl) {
-  // The relay trick only works if a same-site navigation is accepted; it is the
-  // same header check as above, so assert the token URL answers without 403.
-  try {
-    const res = await fetch(tokenUrl, {
-      redirect: 'manual',
-      headers: { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
-    });
-    return { ok: res.status < 400, detail: `HTTP ${res.status}` };
-  } catch (e) {
-    return { ok: false, detail: e.message };
   }
 }
 
