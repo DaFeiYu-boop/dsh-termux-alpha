@@ -25,7 +25,7 @@
 |---|---|---|
 | node-pty / koffi / sharp / ripgrep / require-builtin 编译或替换 | Termux 的 Node 是 Bionic，这些包只发 linux-*-gnu 预编译 | 用**官方 glibc Node**，`process.platform` 就是 `linux`，全部命中官方预编译 |
 | 7 处 `link()` EACCES 补丁（会话日志、sqlite、fs 写入、附件、LiveShare） | Android SELinux 禁止应用私有目录建硬链接 | 预加载 shim 把 `fs.link*` 换成 copy+rename，**所有调用点一次覆盖，含未来新增的** |
-| 附件祖先目录 fsync 补丁（走 `/data` 报 EACCES） | 持久化逻辑逐级 fsync 到 `/` | shim 对只读目录 open 返回不透明句柄，sync 视为已持久化 |
+| 附件祖先目录 fsync 补丁（`/data` 报 EACCES，`/` 报 EINVAL） | 持久化逻辑逐级 fsync 到 `/`；手机重启后 `/` 是只读挂载，fsync 返回 `EINVAL`，图片/附件保存全挂 | shim 对只读目录 open 返回不透明句柄；只读句柄的 `sync/datasync` 遇 `EINVAL`/`ENOTSUP` 等降级为 no-op，写句柄仍严格 |
 | SameSite=Strict → Lax + 跨站导航豁免 | token URL 本身能过，但它 303 到 `/`（没有 token）后，这一跳和后续刷新都带 `Sec-Fetch-Site: cross-site` → 403，浏览器就停在 403 | **relay 页面**：先开 `127.0.0.1:3081`，再由它 `location.replace` 到 token URL；3081→3080 同站，整条 303 链都是 same-site，dsh 原样接受 |
 | `/bin/bash` 硬编码 | Termux 没有 `/bin/bash` | 启动器设 `DSH_TERMUX_BASH`，shim 拦截 node-pty 的 spawn 参数 |
 | Landlock / TMPDIR | Android 无可用沙箱后端 | 默认 `DSH_PERMISSION_MODE=danger-full-access`（上游文档对无沙箱环境的建议） |
