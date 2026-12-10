@@ -100,7 +100,26 @@ const handle = await open(dir, 'r');
 assert.equal(handle.fd, -1, 'expected opaque handle under a deny prefix');
 await handle.sync();
 await handle.close();
-`, { DSH_TERMUX_SHIM_DENY_PREFIXES: '/tmp' });
+`, { DSH_TERMUX_SHIM_DENY_PREFIXES: os.tmpdir() });
+
+// The read-only `/` mount of a fresh Android boot answers open() but refuses
+// fsync() with EINVAL, so dsh's ancestor-durability walk (and every attachment
+// save) used to fail. A refused sync on a read-only handle must be a no-op.
+run('a refused sync on a read-only handle becomes a no-op', `${common}
+import { open } from 'node:fs/promises';
+fs.writeFileSync(dir + '/durable.txt', 'x');
+const handle = await open(dir + '/durable.txt', 'r');
+await handle.sync();
+await handle.datasync();
+await handle.close();
+`, { DSH_TERMUX_SHIM_FORCE_SYNC_EINVAL: '1' });
+
+run('a refused sync on a write handle still throws', `${common}
+import { open } from 'node:fs/promises';
+const handle = await open(dir + '/write.txt', 'w');
+await assert.rejects(handle.sync(), (e) => e.code === 'EINVAL');
+await handle.close();
+`, { DSH_TERMUX_SHIM_FORCE_SYNC_EINVAL: '1' });
 
 run('file opens stay real', `${common}
 import { open, writeFile } from 'node:fs/promises';
