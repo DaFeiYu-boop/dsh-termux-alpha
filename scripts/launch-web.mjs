@@ -23,9 +23,16 @@ import process from 'node:process';
 const NODE = process.execPath;
 const ROOT = process.env.DSH_TERMUX_ROOT;
 const DSH_BIN = process.env.DSH_TERMUX_BIN;
-const SHIM = process.env.DSH_TERMUX_SHIM;
+// Every shim the launcher loaded must reach the child too: this file re-spawns
+// node, so preloads are not inherited. Missing the DNS shim here made the server
+// unable to resolve any hostname while a manual `node --require` test worked.
+const SHIMS = (process.env.DSH_TERMUX_SHIMS || process.env.DSH_TERMUX_SHIM || '')
+  .split(',')
+  .map((entry) => entry.trim())
+  .filter(Boolean);
+const SHIM = SHIMS[0];
 
-if (!DSH_BIN || !SHIM) {
+if (!DSH_BIN || SHIMS.length === 0) {
   console.error('launch-web: DSH_TERMUX_BIN / DSH_TERMUX_SHIM are not set');
   process.exit(2);
 }
@@ -36,7 +43,7 @@ const wantsHelp = passthrough.includes('--help') || passthrough.includes('-h');
 const noOpen = process.env.DSH_NO_OPEN === '1' || passthrough.includes('--no-open');
 const userArgs = passthrough.filter((a) => a !== '--no-open');
 
-const child = spawn(NODE, ['--require', SHIM, DSH_BIN, ...userArgs, '--no-open'], {
+const child = spawn(NODE, [...SHIMS.flatMap((shim) => ['--require', shim]), DSH_BIN, ...userArgs, '--no-open'], {
   stdio: ['inherit', 'pipe', 'inherit'],
   env: { ...process.env, DSH_NO_OPEN: '1' },
 });

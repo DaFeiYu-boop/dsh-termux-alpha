@@ -26,6 +26,8 @@ export DSH_TERMUX_BIN="$CURRENT/node_modules/@deepseek-ai/dsh/lib/bin.js"
 export DSH_TERMUX_DSH_ROOT="$CURRENT/node_modules"
 export DSH_TERMUX_SHIM="$ROOT/shim/android-fs.cjs"
 export DSH_TERMUX_DNS_SHIM="$ROOT/shim/android-dns.cjs"
+# launch-web.mjs re-spawns node, so list every preload it must forward.
+export DSH_TERMUX_SHIMS="$DSH_TERMUX_SHIM,$DSH_TERMUX_DNS_SHIM"
 
 # Bionic preloads must never leak into a glibc process (Termux sets one on some
 # devices); glibc's own bin dir stays first so child tools match the runtime.

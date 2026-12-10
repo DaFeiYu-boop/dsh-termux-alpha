@@ -127,6 +127,34 @@ apply_node_ipv4_preference
 log "Installing dsh ($WANT)"
 DSH_SKIP_DOCTOR=1 bash "$DSH_TERMUX_ROOT/bin/dsh-t" update "$WANT"
 
+# --- 4b. Android profile defaults -----------------------------------------
+# dsh resolves its first-use workspace from the OS "Documents" directory, and on
+# linux it does that by running `xdg-user-dir DOCUMENTS`. Termux ships no such
+# binary, so the very first launch reports "unable to create default workspace".
+# Pinning documentsDirectory to $HOME gives a workspace that always exists and is
+# writable; a managed block keeps it idempotent across reinstalls.
+write_android_profile_patch() {
+  local file="$DSH_HOME/profiles/web/cordis.patch.yml"
+  local begin="# >>> dsh-termux-alpha: android defaults (managed, replaced on install)"
+  local end="# <<< dsh-termux-alpha"
+  mkdir -p "$(dirname "$file")"
+  if [ -f "$file" ] && grep -qF "$begin" "$file" 2>/dev/null; then
+    sed -i "\|^$begin|,\|^$end|d" "$file" 2>/dev/null || true
+  fi
+  if [ ! -s "$file" ] || [ "$(tr -d '[:space:]' < "$file")" = "[]" ]; then
+    : > "$file"
+  fi
+  {
+    printf '%s\n' "$begin"
+    printf '%s\n' "- id: workspace-controller"
+    printf '%s\n' "  config:"
+    printf '    documentsDirectory: %s\n' "$HOME"
+    printf '%s\n' "$end"
+  } >> "$file"
+  ok "profile defaults written ($file)"
+}
+write_android_profile_patch
+
 # --- 5. expose the launchers ----------------------------------------------
 if [ "$DEV" = "1" ]; then
   BIN_DIR="${DSH_BIN_DIR:-$HOME/.local/bin}"
