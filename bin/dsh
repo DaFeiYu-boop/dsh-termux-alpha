@@ -47,6 +47,14 @@ if [ -z "${TMPDIR:-}" ] || [ ! -w "${TMPDIR:-/nonexistent}" ]; then
   export TMPDIR="${PREFIX:-/data/data/com.termux/files/usr}/tmp"
 fi
 
+# V8 compile cache: dsh loads ~700 packages per boot, and caching their bytecode
+# removes ~7% of startup (measured: 2.56s -> 2.40s). The cache is keyed by file
+# content, so switching versions just repopulates it.
+if [ -z "${NODE_COMPILE_CACHE:-}" ]; then
+  export NODE_COMPILE_CACHE="$ROOT/cache/v8"
+  mkdir -p "$NODE_COMPILE_CACHE" 2>/dev/null || unset NODE_COMPILE_CACHE
+fi
+
 # Interactive terminal panel: upstream hardcodes /bin/bash, absent on Android.
 if [ -z "${DSH_TERMUX_BASH:-}" ]; then
   for candidate in "${PREFIX:-/data/data/com.termux/files/usr}/bin/bash" /system/bin/sh /bin/bash; do

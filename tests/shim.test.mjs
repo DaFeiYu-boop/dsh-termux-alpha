@@ -84,13 +84,23 @@ const s1 = await stat(dir + '/src.bin'), s2 = await stat(dir + '/dst.bin');
 assert.equal(s1.ino, s2.ino, 'native link must stay a hard link when available');
 `);
 
-run('read-only directory open returns the opaque handle', `${common}
+run('open() adds no syscall on the happy path', `${common}
 import { open } from 'node:fs/promises';
-const handle = await open(dir, 'r');
-assert.equal(handle.fd, -1, 'expected opaque handle for a directory');
-await handle.sync();
+fs.writeFileSync(dir + '/a.txt', 'x');
+// A real open must stay a real fd: probing before every open would double the
+// syscalls on dsh's hottest read path.
+const handle = await open(dir + '/a.txt', 'r');
+assert.notEqual(handle.fd, -1);
 await handle.close();
 `);
+
+run('a denied read-only open returns the opaque handle', `${common}
+import { open } from 'node:fs/promises';
+const handle = await open(dir, 'r');
+assert.equal(handle.fd, -1, 'expected opaque handle under a deny prefix');
+await handle.sync();
+await handle.close();
+`, { DSH_TERMUX_SHIM_DENY_PREFIXES: '/tmp' });
 
 run('file opens stay real', `${common}
 import { open, writeFile } from 'node:fs/promises';

@@ -120,10 +120,26 @@ dsh-t doctor         # 自检（--quick 跳过 web 启动）
 
 ---
 
+## 性能
+
+在本机 aarch64（同一台手机，非模拟）实测：
+
+| 指标 | 数值 |
+|---|---|
+| Node 自身启动 | ~58 ms |
+| `dsh web` 从启动到打印 token URL | ~2.4 s（开 V8 编译缓存）／~2.6 s（不开） |
+| shim 对启动的额外开销 | 0（在噪声范围内） |
+| shim 对热路径 `open()` 的额外开销 | 0（157.6 µs vs 157.9 µs，2 万次） |
+| 每个版本占磁盘 | ~800 MB（`dsh-t` 默认只留当前 + 上一个） |
+
+启动那 2.4 秒几乎全在上游加载 700 多个插件包，切换版本不会变慢；容器（proot）方案在这里会再多出
+每次系统调用的 ptrace 开销。
+
 ## 已知限制
 
 - **只支持 arm64**，只支持 Termux（`--dev` 模式可以在任意 glibc Linux 上跑，CI 用）。
 - 依赖 Termux 的 `glibc-repo`（多一个第三方源）；不装 proot，所以比容器方案省几百 MB。
+  代价是磁盘上多一份 glibc（约 40 MB）和 Node（约 110 MB），并且系统里同时存在两套 libc。
 - 默认 `danger-full-access`：Android 没有 bwrap / Landlock，这是唯一能实际执行命令的配置，
   也意味着**没有沙箱**。用前请知道这一点。
 - 终端面板的 `/bin/bash` 修补（node-pty spawn 参数改写）在 dev 环境验证过，

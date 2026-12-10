@@ -13,7 +13,8 @@ NODE_PIN="$(tr -d '[:space:]' < "${ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}"
 : "${DSH_NODE_MIRROR:=https://npmmirror.com/mirrors/node}"
 : "${DSH_HOME:=${DSH_HOME:-$HOME/.dsh}}"
 : "${DSH_PERMISSION_MODE:=danger-full-access}"
-: "${DSH_KEEP_VERSIONS:=3}"
+# Each dsh tree is ~800 MB, so keep the previous version for rollback and no more.
+: "${DSH_KEEP_VERSIONS:=1}"
 
 if [ -t 1 ]; then
   C_RED=$'\033[31m'; C_GRN=$'\033[32m'; C_YEL=$'\033[33m'

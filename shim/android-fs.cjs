@@ -193,27 +193,31 @@ function opaqueHandle(target) {
 const origOpen = fsp.open.bind(fsp);
 
 async function openAdapter(target, flags, mode) {
-  if (isReadOnlyFlags(flags) && typeof target === 'string') {
-    let info = null;
-    try {
-      if (isDeniedPath(target)) {
-        const err = new Error(`EACCES: permission denied, stat '${target}'`);
-        err.code = 'EACCES';
-        throw err;
-      }
-      info = await fsp.stat(target);
-    } catch (err) {
-      if (!UNREADABLE.has(err && err.code)) throw err;
-      // We may not even stat `/data`; treat it as the durability boundary.
-      debug(`stat(${target}) ${err.code}; returning opaque handle`);
-      return opaqueHandle(target);
-    }
-    if (info.isDirectory()) {
+  // A deny-listed path is the SELinux stand-in used by the integration tests;
+  // in production the list is empty and this is a length check.
+  if (typeof target === 'string' && isReadOnlyFlags(flags) && isDeniedPath(target)) {
+    debug(`open(${target}) denied by policy; returning opaque handle`);
+    return opaqueHandle(target);
+  }
+  // Happy path first: no probe, no extra syscall. Android only differs when the
+  // real open is refused — a directory we may not fsync, or an ancestor such as
+  // `/data` the app uid cannot reach at all (EACCES/EPERM).
+  try {
+    return await origOpen(target, flags, mode);
+  } catch (err) {
+    const code = err && err.code;
+    if (!isReadOnlyFlags(flags) || typeof target !== 'string') throw err;
+    if (code !== 'EISDIR' && !UNREADABLE.has(code)) throw err;
+    if (code === 'EISDIR' && !isDeniedPath(target)) {
       debug(`open(${target}) is a directory; returning opaque handle`);
       return opaqueHandle(target);
     }
+    if (code === 'EISDIR' || UNREADABLE.has(code)) {
+      debug(`open(${target}) ${code}; returning opaque handle`);
+      return opaqueHandle(target);
+    }
+    throw err;
   }
-  return origOpen(target, flags, mode);
 }
 
 // ---------------------------------------------------------------------------
