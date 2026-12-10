@@ -29,7 +29,6 @@
 | SameSite=Strict → Lax + 跨站导航豁免 | token URL 本身能过，但它 303 到 `/`（没有 token）后，这一跳和后续刷新都带 `Sec-Fetch-Site: cross-site` → 403，浏览器就停在 403 | **relay 页面**：先开 `127.0.0.1:3081`，再由它 `location.replace` 到 token URL；3081→3080 同站，整条 303 链都是 same-site，dsh 原样接受 |
 | `/bin/bash` 硬编码 | Termux 没有 `/bin/bash` | 启动器设 `DSH_TERMUX_BASH`，shim 拦截 node-pty 的 spawn 参数 |
 | Landlock / TMPDIR | Android 无可用沙箱后端 | 默认 `DSH_PERMISSION_MODE=danger-full-access`（上游文档对无沙箱环境的建议） |
-| **无法枚举网卡** | Android 11+ 对普通应用封了 netlink `RTM_GETLINK`，`os.networkInterfaces()` 抛 EACCES，WebRTC 拿不到本地候选，只能走中继 | `shim/android-netif.cjs`：真实调用失败时，用 UDP 探测到的本机地址合成网卡列表 |
 | **所有域名解析失败** | glibc 只读 `/etc/resolv.conf`，Android 根本没有这个文件 | `shim/android-dns.cjs`：用 c-ares 按 `$PREFIX/etc/resolv.conf` 解析，A/AAAA 各一个通道 |
 | IPv6 路径被运营商黑洞 | 连得上但几 KB/s，apt 表现为 `Ign:` 重试 | 安装/doctor 探测一次，坏就优选 IPv4（`--dns-result-order=ipv4first`，仅偏好不是禁用） |
 
