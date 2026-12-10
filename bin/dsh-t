@@ -114,6 +114,11 @@ cmd_update() {
   log "Target: dsh $want (current: ${prev:-none})"
   install_version "$want" || die "install failed"
   switch_to "$want"
+  if [ "${DSH_SKIP_DOCTOR:-0}" = "1" ]; then
+    prune_versions "$prev" "$want"
+    ok "dsh $want installed (doctor deferred)"
+    return 0
+  fi
   if ! "$NODE_BIN" "$ROOT_DIR/scripts/doctor.mjs" --quick --quiet; then
     warn "post-update check failed"
     if [ -n "$prev" ]; then

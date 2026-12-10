@@ -34,6 +34,20 @@
 
 ---
 
+## 验证状态（诚实版）
+
+| 环节 | 状态 |
+|---|---|
+| 0.2.3-alpha.4 安装、启动 `dsh web`、token 导航 303、SPA 加载 | ✅ 已在 aarch64 glibc Linux（本机 + CI 同款步骤）跑通 |
+| 附件发布（link 拒绝 + 祖先目录 fsync 拒绝，模拟 SELinux） | ✅ 真实走 `dsh-attachment-local` 的 `saveImageFile` |
+| `link()` 回退、EEXIST、回调/同步/ESM 三种调用形态 | ✅ 6 个单测 |
+| HMR（依赖 node-addon-require-builtin） | ✅ 默认 web profile 带 hmr 启动成功（glibc 预编译存在，**不需要** `--expose-internals`） |
+| `patchelf` 改 interpreter、glibc-repo 路径、`termux-open-url`、node-pty 终端面板 | ⚠️ 按已验证项目的做法实现，**尚未在真机 Termux 上跑过**（开发环境是 glibc 容器） |
+
+真机第一次安装后请跑 `dsh-t doctor`；任何一项红叉请贴出来，这比猜更可靠。
+
+---
+
 ## 安装
 
 ```sh

@@ -253,7 +253,6 @@ function patchNodePty(dshRoot) {
 
 function install() {
   fsp.link = linkAsync;
-  fsp.promises = fsp;
   fs.link = linkCallbackAdapter;
   fs.linkSync = linkSyncAdapter;
   fsp.open = openAdapter;

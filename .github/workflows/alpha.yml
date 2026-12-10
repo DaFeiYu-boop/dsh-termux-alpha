@@ -46,7 +46,7 @@ jobs:
         run: |
           ROOT="$HOME/.local/share/dsh-termux-alpha"
           DSH_TERMUX_DSH_ROOT="$(readlink -f "$ROOT/current")/node_modules" \
-          DSH_TERMUX_SHIM_DENY_PREFIXES="$RUNNER_TEMP" \
+          DSH_TERMUX_SHIM_DENY_PREFIXES="$(node -p 'require("os").tmpdir()')" \
             node --require "$ROOT/shim/android-fs.cjs" tests/attachment.test.mjs
 
       - name: Cross-site fence still needs the relay (documents the invariant)

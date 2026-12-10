@@ -48,6 +48,7 @@ if [ "$DEV" = "0" ]; then
   [ "$(arch)" = "arm64" ] || die "only arm64 Android is supported (found $(uname -m))"
 
   log "Installing Termux prerequisites (glibc runtime, patchelf, download tools)"
+  pkg update -y >/dev/null 2>&1 || warn "pkg update failed; continuing with existing package index"
   pkg install -y glibc-repo glibc glibc-runner patchelf curl tar xz-utils coreutils \
     || die "pkg install failed — run 'pkg update' and retry"
   ok "prerequisites installed"
@@ -77,7 +78,7 @@ ok "runtime staged"
 
 # --- 4. install / switch the requested dsh --------------------------------
 log "Installing dsh ($WANT)"
-bash "$DSH_TERMUX_ROOT/bin/dsh-t" update "$WANT"
+DSH_SKIP_DOCTOR=1 bash "$DSH_TERMUX_ROOT/bin/dsh-t" update "$WANT"
 
 # --- 5. expose the launchers ----------------------------------------------
 if [ "$DEV" = "1" ]; then
