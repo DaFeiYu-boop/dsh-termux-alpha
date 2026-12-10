@@ -12,6 +12,7 @@
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -70,18 +71,27 @@ if (shimState) {
   record('shim loads', true, JSON.stringify(shimState));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-doctor-'));
   try {
+    // link() keeps its semantics on a normal filesystem.
     fs.writeFileSync(path.join(dir, 'src'), 'x');
-    // The directory adapter is observable: a real directory handle has a
-    // numeric fd, the opaque one reports -1 so the ancestor fsync walk can
-    // pass through /data on Android.
-    const handle = await fs.promises.open(dir, 'r');
-    const opaque = handle.fd === -1;
-    await handle.sync();
-    await handle.close();
-    record('directory-open adapter', opaque, opaque ? 'opaque handle returned' : 'real fd (adapter inactive)');
     const linked = path.join(dir, 'dst');
     await fs.promises.link(path.join(dir, 'src'), linked);
     record('link adapter', fs.readFileSync(linked, 'utf8') === 'x', 'link() semantics preserved');
+
+    // The directory adapter only engages where a real open is refused, so it can
+    // only be observed under a simulated denial (the SELinux stand-in). Probe it
+    // in a child process, exactly the way the shim runs in production.
+    const probe = spawnSync(NODE, ['--require', SHIM, '-e', `
+      (async () => {
+        const { open } = require('node:fs/promises');
+        const handle = await open(process.argv[1], 'r');
+        await handle.sync();
+        await handle.close();
+        process.stdout.write(handle.fd === -1 ? 'opaque' : 'real');
+      })().catch((e) => { console.error(e.message); process.exit(1); });
+    `, dir], { encoding: 'utf8', env: { ...process.env, DSH_TERMUX_SHIM_DENY_PREFIXES: dir } });
+    const verdict = (probe.stdout || '').trim();
+    record('directory-open adapter', verdict === 'opaque',
+      verdict === 'opaque' ? 'opaque handle under simulated denial' : (verdict || probe.stderr || 'inactive'));
   } catch (err) {
     record('filesystem adapters', false, err.message);
   } finally {
@@ -160,7 +170,8 @@ function checkRipgrep() {
     '/data/data/com.termux/files/usr/bin/rg',
     '/usr/bin/rg',
   ].filter((p) => p && fs.existsSync(p));
-  const inTree = CUR ? path.join(CUR, 'node_modules/@vscode/ripgrep-linux-arm64/bin/rg') : null;
+  const platformPkg = `@vscode/ripgrep-${process.platform}-${process.arch}`;
+  const inTree = CUR ? path.join(CUR, 'node_modules', platformPkg, 'bin', process.platform === 'win32' ? 'rg.exe' : 'rg') : null;
   const ok = candidates.length > 0 || (inTree && fs.existsSync(inTree));
   record('ripgrep present', ok, candidates[0] || (inTree && fs.existsSync(inTree) ? inTree : 'missing'), false);
 }
