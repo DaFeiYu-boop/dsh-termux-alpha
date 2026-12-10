@@ -26,8 +26,9 @@ export DSH_TERMUX_BIN="$CURRENT/node_modules/@deepseek-ai/dsh/lib/bin.js"
 export DSH_TERMUX_DSH_ROOT="$CURRENT/node_modules"
 export DSH_TERMUX_SHIM="$ROOT/shim/android-fs.cjs"
 export DSH_TERMUX_DNS_SHIM="$ROOT/shim/android-dns.cjs"
+export DSH_TERMUX_NETIF_SHIM="$ROOT/shim/android-netif.cjs"
 # launch-web.mjs re-spawns node, so list every preload it must forward.
-export DSH_TERMUX_SHIMS="$DSH_TERMUX_SHIM,$DSH_TERMUX_DNS_SHIM"
+export DSH_TERMUX_SHIMS="$DSH_TERMUX_SHIM,$DSH_TERMUX_DNS_SHIM,$DSH_TERMUX_NETIF_SHIM"
 
 # Bionic preloads must never leak into a glibc process (Termux sets one on some
 # devices); glibc's own bin dir stays first so child tools match the runtime.
@@ -40,6 +41,11 @@ fi
 
 : "${DSH_HOME:=$HOME/.dsh}"
 export DSH_HOME
+# Optional fixed web token (see lib/token.sh): upstream has no setting for it.
+if [ -s "$DSH_HOME/web-token" ]; then
+  DSH_WEB_TOKEN="$(cat "$DSH_HOME/web-token")"
+  export DSH_WEB_TOKEN
+fi
 # Android has no usable sandbox backend (no bwrap, no Landlock). dsh's own
 # documentation says unconfined execution is the supported answer there; the
 # approval policy follows the same knob, so commands are not silently denied.
@@ -83,11 +89,11 @@ fi
 
 if [ "${1:-}" = "web" ]; then
   shift
-  exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
+  exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" --require "$DSH_TERMUX_NETIF_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
 fi
 if [ "${1:-}" = "--profile" ] && [ "${2:-}" = "web" ]; then
   shift 2
-  exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
+  exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" --require "$DSH_TERMUX_NETIF_SHIM" "$ROOT/scripts/launch-web.mjs" -- web "$@"
 fi
 
-exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" "$DSH_TERMUX_BIN" "$@"
+exec "$NODE" --require "$DSH_TERMUX_SHIM" --require "$DSH_TERMUX_DNS_SHIM" --require "$DSH_TERMUX_NETIF_SHIM" "$DSH_TERMUX_BIN" "$@"
