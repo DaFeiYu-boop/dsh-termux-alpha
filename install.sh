@@ -22,6 +22,8 @@ export ROOT_DIR
 . "$ROOT_DIR/lib/node.sh"
 # shellcheck source=lib/net.sh
 . "$ROOT_DIR/lib/net.sh"
+# shellcheck source=lib/token.sh
+. "$ROOT_DIR/lib/token.sh"
 
 WANT="alpha"
 DEV=0
@@ -154,6 +156,10 @@ write_android_profile_patch() {
   ok "profile defaults written ($file)"
 }
 write_android_profile_patch
+
+# Optional fixed web token so remote clients keep one credential across restarts.
+ensure_web_token
+apply_token_patch
 
 # --- 5. expose the launchers ----------------------------------------------
 if [ "$DEV" = "1" ]; then
