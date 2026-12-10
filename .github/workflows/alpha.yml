@@ -40,7 +40,8 @@ jobs:
           "$HOME/.local/bin/dsh-t" versions
 
       - name: Doctor (boots dsh web and verifies the browser handoff)
-        run: "$HOME/.local/bin/dsh-t" doctor
+        run: |
+          "$HOME/.local/bin/dsh-t" doctor
 
       - name: Attachment publish path under simulated Android denial
         run: |
