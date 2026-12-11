@@ -94,6 +94,24 @@ dsh-t doctor         # 自检（--quick 跳过 web 启动）
 - 安装与 `dsh-t update` 会自动生成该文件，并给 `dsh-host-authentication-token` 打一个幂等补丁（**项目里唯一一处修改上游代码**；删除该文件即回到原生行为）；
 - 客户端只需填一次。
 
+### 第三方补丁升级后要重放（dsh-purge 等）
+
+本项目自己零源码补丁，但插件层补丁（最常见的是 dsh-purge）改的是
+`versions/<版本>/node_modules/@deepseek-ai/*/lib/*.js`。`dsh-t update` 会切到一个
+**全新的版本目录**，这些补丁不会跟过去。
+
+升级后照这个顺序补：
+
+```sh
+dsh-t update
+# 用插件自己的入口重新应用，例如：
+#   dsh-purge --apply        （或在面板 Clean → Apply）
+dsh web --port 3081 --no-open    # 重启才加载新版本 + 新补丁
+```
+
+`dsh-t update` 检测到 profile 里装了 `dsh-purge-community` 时会打印提醒。
+`shim/` 和 relay 在共享层，不受版本升级影响。
+
 升到新 alpha 的典型流程：`dsh-t update` → 通过 doctor → 完成。
 上游如果改了行为导致 doctor 失败，会自动切回旧版本，**不会把你留在半坏的状态**。
 
