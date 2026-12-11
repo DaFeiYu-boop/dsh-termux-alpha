@@ -136,6 +136,13 @@ cmd_update() {
   fi
   prune_versions "$prev" "$want"
   ok "dsh $want is live — run: dsh web"
+  # 插件层补丁（dsh-purge 等）打在旧版本目录里，换版本不会跟过来：检测到就提醒。
+  local prof
+  for prof in "$DSH_HOME"/profiles/*/node_modules/dsh-purge-community; do
+    [ -d "$prof" ] || continue
+    warn "检测到 dsh-purge：新版本目录未打补丁，启动前请重新 apply（如 dsh-purge --apply）"
+    break
+  done
 }
 
 cmd_rollback() {
