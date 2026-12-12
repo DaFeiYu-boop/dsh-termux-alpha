@@ -41,6 +41,7 @@
 | 环节 | 状态 |
 |---|---|
 | 0.2.3-alpha.4 安装、启动 `dsh web`、token 303 → 同站 `/` 200 → SPA 加载 | ✅ 已在 aarch64 glibc Linux（本机 + CI 同款步骤）跑通 |
+| 0.3.0-rc.1 同上（真机 K80 Ultra / aarch64），doctor 全绿 | ✅ 实测；插件层补丁重打后 56/56 applied |
 | 附件发布（link 拒绝 + 祖先目录 fsync 拒绝，模拟 SELinux） | ✅ 真实走 `dsh-attachment-local` 的 `saveImageFile` |
 | `link()` 回退、EEXIST、回调/同步/ESM 三种调用形态 | ✅ 6 个单测 |
 | HMR（依赖 node-addon-require-builtin） | ✅ 默认 web profile 带 hmr 启动成功（glibc 预编译存在，**不需要** `--expose-internals`） |
@@ -104,13 +105,23 @@ dsh-t doctor         # 自检（--quick 跳过 web 启动）
 
 ```sh
 dsh-t update
-# 用插件自己的入口重新应用，例如：
-#   dsh-purge --apply        （或在面板 Clean → Apply）
+# 插件在运行态的宿主里跑，或显式指定新版本目录（升级后当前进程还压在旧目录上）：
+DSH_BASE="$HOME/.local/share/dsh-termux-alpha/versions/<新版本>/node_modules/@deepseek-ai" \
+  dsh-purge --apply
 dsh web --port 3081 --no-open    # 重启才加载新版本 + 新补丁
 ```
 
 `dsh-t update` 检测到 profile 里装了 `dsh-purge-community` 时会打印提醒。
 `shim/` 和 relay 在共享层，不受版本升级影响。
+
+两个容易踩的点：
+
+- **插件补丁的状态要按版本对齐看**：同一个插件版本，宿主 dsh 差一个版本就会让部分锚点
+  `drifted`/`skipped`（例如 0.3.0-alpha.1 上 #55/#58/#87/#88 漂移，0.3.0-rc.1 上全部 applied）。
+  先升 dsh 再判断是不是插件的问题。
+- **`DSH_SKIP_DOCTOR=1` 会顺带清掉回滚位**：这时 `prev == want`，`prune_versions` 会把除当前外的
+  版本目录全删。需要回滚位时用 `dsh-t update <旧版本>` 装回来，或手动 `npm install --prefix
+  versions/<ver> @deepseek-ai/dsh@<ver> --ignore-scripts`（后者别切 `current`）。
 
 升到新 alpha 的典型流程：`dsh-t update` → 通过 doctor → 完成。
 上游如果改了行为导致 doctor 失败，会自动切回旧版本，**不会把你留在半坏的状态**。
@@ -129,6 +140,11 @@ dsh web --port 3081 --no-open    # 重启才加载新版本 + 新补丁
 
 `tests/shim.test.mjs`（6 例）和 `tests/attachment.test.mjs`（真实走 dsh 的附件发布路径，
 用 `DSH_TERMUX_SHIM_DENY_PREFIXES` 模拟 SELinux 拒绝）都在 CI 里跑。
+
+`dsh-t update` 切完版本会用与启动器同一组 `--require`（`shim/android-fs.cjs` +
+`shim/android-dns.cjs`）跑一次 `--quick` 自检。少了 DNS shim，Android 上 glibc 没有
+`/etc/resolv.conf`，这条自检必然报 `EAI_AGAIN`，于是把刚装好的版本误判回滚——
+两处 preload 必须保持一致。
 
 ---
 
