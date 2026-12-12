@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/data/data/com.termux/files/usr/bin/bash
 # dsh-t — control plane for dsh-termux-alpha.
 #
 #   dsh-t status              what is installed right now
@@ -126,7 +126,12 @@ cmd_update() {
     ok "dsh $want installed (doctor deferred)"
     return 0
   fi
-  if ! "$NODE_BIN" "$ROOT_DIR/scripts/doctor.mjs" --quick --quiet; then
+  # Same preloads the launcher uses: without the DNS shim the doctor's own
+  # dns.lookup probe always fails with EAI_AGAIN on Android, which would roll
+  # back a perfectly good install.
+  local preload=(--require "$ROOT_DIR/shim/android-fs.cjs")
+  [ -f "$ROOT_DIR/shim/android-dns.cjs" ] && preload+=(--require "$ROOT_DIR/shim/android-dns.cjs")
+  if ! "$NODE_BIN" "${preload[@]}" "$ROOT_DIR/scripts/doctor.mjs" --quick --quiet; then
     warn "post-update check failed"
     if [ -n "$prev" ]; then
       warn "rolling back to $prev"
